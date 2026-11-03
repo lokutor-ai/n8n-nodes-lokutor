@@ -1,0 +1,14 @@
+{
+	"node": "n8n-nodes-lokutor.lokutor",
+	"nodeVersion": "1.0",
+	"codexVersion": "1.0",
+	"categories": ["Communication", "Utility"],
+	"resources": {
+		"credentialDocumentation": [
+			{ "url": "https://github.com/lokutor-ai/n8n-nodes-lokutor#credentials" }
+		],
+		"primaryDocumentation": [
+			{ "url": "https://github.com/lokutor-ai/n8n-nodes-lokutor#readme" }
+		]
+	}
+}
