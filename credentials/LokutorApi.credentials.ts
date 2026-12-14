@@ -11,7 +11,10 @@ export class LokutorApi implements ICredentialType {
 
 	displayName = 'Lokutor API';
 
-	icon: Icon = { light: 'file:../nodes/Lokutor/lokutor.svg', dark: 'file:../nodes/Lokutor/lokutor.dark.svg' };
+	icon: Icon = {
+		light: 'file:../nodes/Lokutor/lokutor.svg',
+		dark: 'file:../nodes/Lokutor/lokutor.dark.svg',
+	};
 
 	documentationUrl = 'https://docs.lokutor.com/authentication';
 
@@ -36,12 +39,13 @@ export class LokutorApi implements ICredentialType {
 		},
 	};
 
-	// Free, authenticated and read-only: answers 401 for a wrong key.
+	// POST /ws-ticket answers 200 for any valid key, including one narrowed to tts/stt, and 401 for a wrong or
+	// expired one. It is free; the short-lived ticket it returns can do no more than the key.
 	test: ICredentialTestRequest = {
 		request: {
 			baseURL: 'https://api.lokutor.com',
-			url: '/pronunciation-dictionaries',
-			method: 'GET',
+			url: '/ws-ticket',
+			method: 'POST',
 		},
 	};
 }
