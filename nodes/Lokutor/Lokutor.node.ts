@@ -1,5 +1,7 @@
 import type {
 	IDataObject,
+	ILoadOptionsFunctions,
+	INodePropertyOptions,
 	JsonObject,
 	IExecuteFunctions,
 	INodeExecutionData,
@@ -20,6 +22,18 @@ const LANGUAGE_3_TO_1: Record<string, string> = {
 	glg: 'gl',
 	ita: 'it',
 	por: 'pt',
+};
+
+/** What each output format is delivered as: MIME type and file extension. */
+const OUTPUT_FORMATS: Record<string, { mimeType: string; extension: string }> = {
+	wav: { mimeType: 'audio/wav', extension: 'wav' },
+	wav_16000: { mimeType: 'audio/wav', extension: 'wav' },
+	wav_8000: { mimeType: 'audio/wav', extension: 'wav' },
+	mp3: { mimeType: 'audio/mpeg', extension: 'mp3' },
+	opus: { mimeType: 'audio/ogg', extension: 'ogg' },
+	pcm: { mimeType: 'audio/pcm', extension: 'pcm' },
+	ulaw_8000: { mimeType: 'audio/basic', extension: 'ulaw' },
+	alaw_8000: { mimeType: 'audio/x-alaw-basic', extension: 'alaw' },
 };
 
 interface SttWord {
@@ -44,14 +58,25 @@ function multipart(
 			),
 		);
 	}
+	const filename = file.filename.replace(/["\r\n]/g, '_');
 	parts.push(
 		Buffer.from(
-			`--${boundary}\r\nContent-Disposition: form-data; name="${file.name}"; filename="${file.filename}"\r\nContent-Type: ${file.contentType}\r\n\r\n`,
+			`--${boundary}\r\nContent-Disposition: form-data; name="${file.name}"; filename="${filename}"\r\nContent-Type: ${file.contentType}\r\n\r\n`,
 		),
 		file.data,
 		Buffer.from(`\r\n--${boundary}--\r\n`),
 	);
 	return { body: Buffer.concat(parts), contentType: `multipart/form-data; boundary=${boundary}` };
+}
+
+/** A list of ids or words given as an array or as one comma-separated string. */
+function toList(value: unknown): string[] {
+	const items = Array.isArray(value) ? value : String(value ?? '').split(',');
+	return items.map((v) => String(v).trim()).filter((v) => v !== '');
+}
+
+function parseJson(response: unknown): IDataObject {
+	return (typeof response === 'string' ? JSON.parse(response) : response) as IDataObject;
 }
 
 export class Lokutor implements INodeType {
@@ -95,13 +120,13 @@ export class Lokutor implements INodeType {
 						name: 'Text to Speech',
 						value: 'textToSpeech',
 						action: 'Convert text to speech',
-						description: 'Turn text into a WAV audio file',
+						description: 'Turn text into an audio file',
 					},
 					{
 						name: 'Speech to Text',
 						value: 'speechToText',
 						action: 'Transcribe speech to text',
-						description: 'Transcribe a WAV audio file',
+						description: 'Transcribe an audio file',
 					},
 				],
 				default: 'textToSpeech',
@@ -181,13 +206,85 @@ export class Lokutor implements INodeType {
 						default: '',
 						placeholder: 'clone_...',
 						description:
-							'A cloned voice from your account. When set, it replaces the Voice above.',
+							'A cloned voice from your account (Voices page of the dashboard). When set, it replaces the Voice above.',
 					},
 					{
 						displayName: 'File Name',
 						name: 'fileName',
 						type: 'string',
-						default: 'speech.wav',
+						default: '',
+						placeholder: 'speech.wav',
+						description:
+							'Name of the output file. Defaults to speech with the extension of the output format.',
+					},
+					{
+						displayName: 'Output Format',
+						name: 'outputFormat',
+						type: 'options',
+						default: 'wav',
+						options: [
+							{ name: 'A-Law 8 kHz (Telephony)', value: 'alaw_8000' },
+							{ name: 'MP3 44.1 kHz 128 Kbps', value: 'mp3' },
+							{ name: 'Opus (Ogg) 48 kHz', value: 'opus' },
+							{ name: 'PCM 44.1 kHz (Raw, No Header)', value: 'pcm' },
+							{ name: 'WAV 16 kHz', value: 'wav_16000' },
+							{ name: 'WAV 44.1 kHz', value: 'wav' },
+							{ name: 'WAV 8 kHz', value: 'wav_8000' },
+							{ name: 'μ-Law 8 kHz (Telephony)', value: 'ulaw_8000' },
+						],
+					},
+					{
+						displayName: 'Pronunciation Dictionary Names or IDs',
+						name: 'dictionaryIds',
+						type: 'multiOptions',
+						typeOptions: { loadOptionsMethod: 'getDictionaries' },
+						default: [],
+						description:
+							'Choose from the list, or specify IDs using an <a href="https://docs.n8n.io/code/expressions/">expression</a>',
+						hint: 'Applied in priority order, on top of your default dictionary, which always applies. Listing them needs a key with the dictionaries permission.',
+					},
+					{
+						displayName: 'Pronunciations',
+						name: 'pronunciations',
+						type: 'fixedCollection',
+						typeOptions: { multipleValues: true },
+						default: {},
+						placeholder: 'Add Pronunciation',
+						description:
+							'Entries for this request only, in the language above. They win over every dictionary.',
+						options: [
+							{
+								displayName: 'Entry',
+								name: 'entry',
+								values: [
+									{
+										displayName: 'Term',
+										name: 'term',
+										type: 'string',
+										default: '',
+										placeholder: 'WhatsApp',
+										description: 'The word or phrase to replace, as written in the text',
+									},
+									{
+										displayName: 'Say As',
+										name: 'sayAs',
+										type: 'string',
+										default: '',
+										placeholder: 'Guatsáp',
+										description:
+											'How to say it, respelled in the spelling of the language being spoken',
+									},
+								],
+							},
+						],
+					},
+					{
+						displayName: 'Temperature',
+						name: 'temperature',
+						type: 'number',
+						typeOptions: { minValue: 0.1, maxValue: 1, numberPrecision: 2 },
+						default: 0.3,
+						description: 'How varied the delivery is. Higher sounds livelier and less predictable.',
 					},
 				],
 			},
@@ -200,7 +297,7 @@ export class Lokutor implements INodeType {
 				default: 'data',
 				required: true,
 				description:
-					'Name of the binary field that holds the audio. It must be a WAV file (PCM, 8 or 16 bit, 8-48 kHz, up to 10 MB without speaker labels).',
+					'Name of the binary field that holds the audio: FLAC, M4A, MP3, MP4, OGG, WAV or WebM, up to 25 MB and one hour. With Custom Vocabulary or Dictionaries: WAV only, up to 10 MB.',
 				displayOptions: { show: { resource: ['speech'], operation: ['speechToText'] } },
 			},
 			{
@@ -212,12 +309,31 @@ export class Lokutor implements INodeType {
 				displayOptions: { show: { resource: ['speech'], operation: ['speechToText'] } },
 				options: [
 					{
+						displayName: 'Custom Vocabulary',
+						name: 'keyterms',
+						type: 'string',
+						default: '',
+						placeholder: 'Etxeberria, Invisalign, Clínica Sol',
+						description:
+							"Names, brands and terms to write your way when what is heard is close, comma-separated (up to 100, 40 characters each). Your default dictionary's words are added. Cannot be combined with word timestamps or speaker labels; the audio must be WAV.",
+					},
+					{
+						displayName: 'Dictionary Names or IDs',
+						name: 'dictionaryIds',
+						type: 'multiOptions',
+						typeOptions: { loadOptionsMethod: 'getDictionaries' },
+						default: [],
+						description:
+							'Choose from the list, or specify IDs using an <a href="https://docs.n8n.io/code/expressions/">expression</a>',
+						hint: 'Their custom words apply to this transcription. Same limits as Custom Vocabulary.',
+					},
+					{
 						displayName: 'Identify Speakers',
 						name: 'diarize',
 						type: 'boolean',
 						default: false,
 						description:
-							'Whether to label who said each word. Runs on a CPU service, so it is not real time: a recording of an hour takes about eleven minutes.',
+							'Whether to label who said each word. Runs on a CPU service, so it is not real time: a recording of an hour takes about ten minutes.',
 					},
 					{
 						displayName: 'Include Word Timestamps',
@@ -259,6 +375,31 @@ export class Lokutor implements INodeType {
 		],
 	};
 
+	methods = {
+		loadOptions: {
+			async getDictionaries(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
+				const response = parseJson(
+					await this.helpers.httpRequestWithAuthentication.call(this, 'lokutorApi', {
+						method: 'GET',
+						url: `${BASE_URL}/pronunciation-dictionaries`,
+						json: true,
+					}),
+				);
+				const dictionaries = (response.dictionaries ?? []) as Array<{
+					id: string;
+					name: string;
+					is_default?: boolean;
+				}>;
+				return dictionaries
+					.map((d) => ({
+						name: d.is_default ? `${d.name} (default, always applied)` : d.name,
+						value: d.id,
+					}))
+					.sort((a, b) => a.name.localeCompare(b.name));
+			},
+		},
+	};
+
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
 		const returnData: INodeExecutionData[] = [];
@@ -269,19 +410,39 @@ export class Lokutor implements INodeType {
 				if (operation === 'textToSpeech') {
 					const text = this.getNodeParameter('text', i) as string;
 					const opts = this.getNodeParameter('ttsOptions', i, {}) as IDataObject;
-					const voice = (opts.cloneVoiceId as string) || (this.getNodeParameter('voice', i) as string);
+					const voice =
+						((opts.cloneVoiceId as string) || '').trim() ||
+						(this.getNodeParameter('voice', i) as string);
 					const language = this.getNodeParameter('language', i) as string;
 					const outField = this.getNodeParameter('binaryPropertyNameOut', i) as string;
+					// Counted as the API counts: characters (code points), not UTF-16 units.
+					const characters = [...text].length;
 					if (!text.trim()) {
 						throw new NodeOperationError(this.getNode(), 'Text is empty', { itemIndex: i });
 					}
-					if (text.length > 5000) {
+					if (characters > 5000) {
 						throw new NodeOperationError(
 							this.getNode(),
-							`Text is ${text.length} characters; the limit is 5,000. Split it into several items.`,
+							`Text is ${characters} characters; the limit is 5,000. Split it into several items.`,
 							{ itemIndex: i },
 						);
 					}
+
+					const outputFormat = (opts.outputFormat as string) || 'wav';
+					const format = OUTPUT_FORMATS[outputFormat] ?? OUTPUT_FORMATS.wav;
+					const body: IDataObject = { text, voice, language };
+					if (outputFormat !== 'wav') body.output_format = outputFormat;
+					const dictionaryIds = toList(opts.dictionaryIds);
+					if (dictionaryIds.length) body.dictionary_ids = dictionaryIds;
+					const entries = ((opts.pronunciations as IDataObject)?.entry ?? []) as Array<{
+						term?: string;
+						sayAs?: string;
+					}>;
+					const pronunciations = entries
+						.filter((e) => e.term?.trim() && e.sayAs?.trim())
+						.map((e) => ({ term: e.term!.trim(), say_as: { [language]: e.sayAs!.trim() } }));
+					if (pronunciations.length) body.pronunciations = pronunciations;
+					if (opts.temperature !== undefined) body.temperature = opts.temperature;
 
 					const response = (await this.helpers.httpRequestWithAuthentication.call(
 						this,
@@ -289,7 +450,7 @@ export class Lokutor implements INodeType {
 						{
 							method: 'POST',
 							url: `${BASE_URL}/tts/synthesize`,
-							body: { text, voice, language },
+							body,
 							json: true,
 							encoding: 'arraybuffer',
 							returnFullResponse: false,
@@ -298,32 +459,70 @@ export class Lokutor implements INodeType {
 					const audio = Buffer.from(response as ArrayBuffer);
 					const binary = await this.helpers.prepareBinaryData(
 						audio,
-						(opts.fileName as string) || 'speech.wav',
-						'audio/wav',
+						(opts.fileName as string) || `speech.${format.extension}`,
+						format.mimeType,
 					);
 					returnData.push({
-						json: { voice, language, characters: text.length, bytes: audio.length },
+						json: { voice, language, format: outputFormat, characters, bytes: audio.length },
 						binary: { [outField]: binary },
 						pairedItem: { item: i },
 					});
 				} else {
 					const binaryName = this.getNodeParameter('binaryPropertyName', i) as string;
 					const opts = this.getNodeParameter('sttOptions', i, {}) as IDataObject;
-					this.helpers.assertBinaryData(i, binaryName);
+					const meta = this.helpers.assertBinaryData(i, binaryName);
 					const data = await this.helpers.getBinaryDataBuffer(i, binaryName);
+					const file = {
+						filename: meta?.fileName || 'audio',
+						contentType: meta?.mimeType || 'application/octet-stream',
+						data,
+					};
+					const language = (opts.languageCode as string) || '';
+					const keyterms = toList(opts.keyterms);
+					const dictionaryIds = toList(opts.dictionaryIds);
+
+					if (keyterms.length || dictionaryIds.length) {
+						// Custom vocabulary is taken by /stt/transcribe, not by the ElevenLabs-compatible route below.
+						if (opts.includeWords || opts.diarize) {
+							throw new NodeOperationError(
+								this.getNode(),
+								'Custom Vocabulary and Dictionaries cannot be combined with Include Word Timestamps or Identify Speakers. Remove one of them.',
+								{ itemIndex: i },
+							);
+						}
+						const fields: Record<string, string> = {};
+						if (language) fields.language = language;
+						if (keyterms.length) fields.keyterms = keyterms.join(',');
+						if (dictionaryIds.length) fields.dictionary_ids = dictionaryIds.join(',');
+						const { body, contentType } = multipart(fields, { name: 'audio', ...file });
+						const parsed = parseJson(
+							await this.helpers.httpRequestWithAuthentication.call(this, 'lokutorApi', {
+								method: 'POST',
+								url: `${BASE_URL}/stt/transcribe`,
+								headers: { 'Content-Type': contentType },
+								body,
+								json: false,
+								timeout: 20 * 60 * 1000,
+							}),
+						);
+						returnData.push({
+							json: {
+								text: (parsed.text as string) ?? '',
+								language: (parsed.language as string) || undefined,
+								durationSeconds: (parsed.duration_seconds as number) ?? 0,
+							},
+							pairedItem: { item: i },
+						});
+						continue;
+					}
 
 					const fields: Record<string, string> = { timestamps_granularity: 'word' };
-					if (opts.languageCode) fields.language_code = opts.languageCode as string;
+					if (language) fields.language_code = language;
 					if (opts.diarize) {
 						fields.diarize = 'true';
 						if (opts.numSpeakers) fields.num_speakers = String(opts.numSpeakers);
 					}
-					const { body, contentType } = multipart(fields, {
-						name: 'file',
-						filename: 'audio.wav',
-						contentType: 'audio/wav',
-						data,
-					});
+					const { body, contentType } = multipart(fields, { name: 'file', ...file });
 
 					const response = (await this.helpers.httpRequestWithAuthentication.call(
 						this,
@@ -337,7 +536,7 @@ export class Lokutor implements INodeType {
 							timeout: 45 * 60 * 1000,
 						},
 					)) as string | IDataObject;
-					const parsed = (typeof response === 'string' ? JSON.parse(response) : response) as {
+					const parsed = parseJson(response) as {
 						text?: string;
 						language_code?: string;
 						words?: SttWord[];

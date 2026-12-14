@@ -1,6 +1,6 @@
 {
 	"name": "n8n-nodes-lokutor",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "n8n community node for Lokutor: text to speech and speech to text in nine languages",
 	"license": "MIT",
 	"homepage": "https://github.com/lokutor-ai/n8n-nodes-lokutor",
